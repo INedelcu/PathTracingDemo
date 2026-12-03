@@ -137,7 +137,7 @@ void MainMissShader(inout RayPayload payload : SV_RayPayload)
 // shading point is lit. Closest hit is skipped via RAY_FLAG_SKIP_CLOSEST_HIT_SHADER
 // in the TraceRay call, so any geometry hit is treated as a fully opaque occluder.
 [shader("miss")]
-void ShadowMissShader(inout ShadowRayPayload payload : SV_RayPayload)
+void ShadowMissShader(inout RayPayload payload : SV_RayPayload)
 {
-    payload.visible = 1;
+    payload.weight.x = 1;
 }

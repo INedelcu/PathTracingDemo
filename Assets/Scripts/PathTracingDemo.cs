@@ -73,7 +73,7 @@ public class PathTracingDemo : MonoBehaviour
         }
     }
 
-    private RayTracingInstanceCullingResults BuildAccelerationStructure()
+    private RayTracingInstanceCullingResults BuildAccelerationStructure(CommandBuffer cmd)
     {
         RayTracingInstanceCullingConfig cullingConfig = new RayTracingInstanceCullingConfig();
 
@@ -113,7 +113,7 @@ public class PathTracingDemo : MonoBehaviour
 
         rayTracingAccelerationStructure.ClearInstances();
         RayTracingInstanceCullingResults cullingResult = rayTracingAccelerationStructure.CullInstances(ref cullingConfig);
-        rayTracingAccelerationStructure.Build();
+        cmd.BuildRayTracingAccelerationStructure(rayTracingAccelerationStructure);
 
         return cullingResult;
     }
@@ -161,7 +161,11 @@ public class PathTracingDemo : MonoBehaviour
     {
         lightsScratch.Clear();
 
+#if UNITY_6000_4_OR_NEWER
+        Light[] unityLights = Object.FindObjectsByType<Light>();
+#else
         Light[] unityLights = Object.FindObjectsByType<Light>(FindObjectsSortMode.None);
+#endif
         foreach (Light light in unityLights)
         {
             if (!light.isActiveAndEnabled)
@@ -221,7 +225,7 @@ public class PathTracingDemo : MonoBehaviour
         }
         return h;
     }
-    
+
     private static float SmithG1(float NdotV, float a)
     {
         float a2 = a * a;
@@ -357,8 +361,14 @@ public class PathTracingDemo : MonoBehaviour
         ReleaseResources();
     }
 
+    void OnEnable()
+    {
+        RenderPipelineManager.endCameraRendering += OnEndCameraRendering;
+    }
+
     void OnDisable()
     {
+        RenderPipelineManager.endCameraRendering -= OnEndCameraRendering;
         ReleaseResources();
     }
 
@@ -370,65 +380,62 @@ public class PathTracingDemo : MonoBehaviour
             convergenceTracker.Reset();
     }
 
-    [ImageEffectOpaque]
-    void OnRenderImage(RenderTexture src, RenderTexture dest)
+    private void OnEndCameraRendering(ScriptableRenderContext context, Camera camera)
     {
+        if (camera != Camera.main)
+            return;
+
         if (!SystemInfo.supportsRayTracing || !rayTracingShader)
         {
             Debug.Log("The RayTracing API is not supported by this GPU or by the current graphics API.");
-            Graphics.Blit(src, dest);
             return;
         }
 
-        if (rayTracingAccelerationStructure == null)
-        {
-            Graphics.Blit(src, dest);
+        if (rayTracingAccelerationStructure == null || rayTracingOutput == null)
             return;
-        }
+
+        CommandBuffer cmd = new CommandBuffer() { name = "Path Tracing" };
 
         int lightCount = CollectLights();
         int lightHash = ComputeLightHash();
 
-        RayTracingInstanceCullingResults cullingResult = BuildAccelerationStructure();
+        RayTracingInstanceCullingResults cullingResult = BuildAccelerationStructure(cmd);
         uint instanceCount = rayTracingAccelerationStructure.GetInstanceCount();
 
-        convergenceTracker.DetectInvalidation(Camera.main, bounceCountOpaque, bounceCountTransparent, debugSingleBounce, debugBounceIndex, debugValidate, lightHash, instanceCount, envTexture, cullingResult);
+        convergenceTracker.DetectInvalidation(camera, bounceCountOpaque, bounceCountTransparent, debugSingleBounce, debugBounceIndex, debugValidate, lightHash, instanceCount, envTexture, cullingResult);
 
-        rayTracingShader.SetShaderPass("PathTracing");
+        cmd.SetRayTracingShaderPass(rayTracingShader, "PathTracing");
 
         // Cap at 254 because RayPayload.bounceIndices packs each counter into a single byte
         // and reserves 0xff as the terminated-path sentinel.
-        Shader.SetGlobalInt(Shader.PropertyToID("g_MaxBounceCountOpaque"), (int)System.Math.Min(bounceCountOpaque, 254u));
-        Shader.SetGlobalInt(Shader.PropertyToID("g_MaxBounceCountTransparent"), (int)System.Math.Min(bounceCountTransparent, 254u));
-        Shader.SetGlobalBuffer(Shader.PropertyToID("g_Lights"), lightsBuffer);
-        Shader.SetGlobalInt(Shader.PropertyToID("g_LightCount"), lightCount);
-        Shader.SetGlobalTexture(Shader.PropertyToID("g_EnergyCompLUT"), energyCompLUT);
+        cmd.SetGlobalInt(Shader.PropertyToID("g_MaxBounceCountOpaque"), (int)System.Math.Min(bounceCountOpaque, 254u));
+        cmd.SetGlobalInt(Shader.PropertyToID("g_MaxBounceCountTransparent"), (int)System.Math.Min(bounceCountTransparent, 254u));
+        cmd.SetGlobalBuffer(Shader.PropertyToID("g_Lights"), lightsBuffer);
+        cmd.SetGlobalInt(Shader.PropertyToID("g_LightCount"), lightCount);
+        cmd.SetGlobalTexture(Shader.PropertyToID("g_EnergyCompLUT"), energyCompLUT);
 
         // Input
-        rayTracingShader.SetAccelerationStructure(Shader.PropertyToID("g_AccelStruct"), rayTracingAccelerationStructure);
-        rayTracingShader.SetFloat(Shader.PropertyToID("g_Zoom"), Mathf.Tan(Mathf.Deg2Rad * Camera.main.fieldOfView * 0.5f));
-        rayTracingShader.SetFloat(Shader.PropertyToID("g_AspectRatio"), cameraWidth / (float)cameraHeight);
-        rayTracingShader.SetInt(Shader.PropertyToID("g_ConvergenceStep"), convergenceTracker.Step);
-        rayTracingShader.SetInt(Shader.PropertyToID("g_FrameIndex"), Time.frameCount);
-        rayTracingShader.SetInt(Shader.PropertyToID("g_DebugBounceIndex"), (int)debugBounceIndex);
-        rayTracingShader.SetTexture(Shader.PropertyToID("g_EnvTex"), envTexture);
+        cmd.SetRayTracingAccelerationStructure(rayTracingShader, Shader.PropertyToID("g_AccelStruct"), rayTracingAccelerationStructure);
+        cmd.SetRayTracingFloatParam(rayTracingShader, Shader.PropertyToID("g_Zoom"), Mathf.Tan(Mathf.Deg2Rad * camera.fieldOfView * 0.5f));
+        cmd.SetRayTracingFloatParam(rayTracingShader, Shader.PropertyToID("g_AspectRatio"), cameraWidth / (float)cameraHeight);
+        cmd.SetRayTracingIntParam(rayTracingShader, Shader.PropertyToID("g_ConvergenceStep"), convergenceTracker.Step);
+        cmd.SetRayTracingIntParam(rayTracingShader, Shader.PropertyToID("g_FrameIndex"), Time.frameCount);
+        cmd.SetRayTracingIntParam(rayTracingShader, Shader.PropertyToID("g_DebugBounceIndex"), (int)debugBounceIndex);
+        cmd.SetRayTracingTextureParam(rayTracingShader, Shader.PropertyToID("g_EnvTex"), envTexture);
 
-        if (debugSingleBounce)
-            rayTracingShader.EnableKeyword("DEBUG_SINGLE_BOUNCE");
-        else
-            rayTracingShader.DisableKeyword("DEBUG_SINGLE_BOUNCE");
-
-        if (debugValidate)
-            rayTracingShader.EnableKeyword("DEBUG_VALIDATE");
-        else
-            rayTracingShader.DisableKeyword("DEBUG_VALIDATE");
+        cmd.SetKeyword(rayTracingShader, new LocalKeyword(rayTracingShader, "DEBUG_SINGLE_BOUNCE"), debugSingleBounce);
+        cmd.SetKeyword(rayTracingShader, new LocalKeyword(rayTracingShader, "DEBUG_VALIDATE"), debugValidate);
 
         // Output
-        rayTracingShader.SetTexture(Shader.PropertyToID("g_Radiance"), rayTracingOutput);
+        cmd.SetRayTracingTextureParam(rayTracingShader, Shader.PropertyToID("g_Radiance"), rayTracingOutput);
 
-        rayTracingShader.Dispatch("MainRayGenShader", (int)cameraWidth, (int)cameraHeight, 1, Camera.main);
+        cmd.DispatchRays(rayTracingShader, "MainRayGenShader", cameraWidth, cameraHeight, 1, camera);
 
-        Graphics.Blit(rayTracingOutput, dest);
+        cmd.Blit(rayTracingOutput, BuiltinRenderTextureType.CameraTarget);
+
+        context.ExecuteCommandBuffer(cmd);
+        context.Submit();
+        cmd.Release();
 
         convergenceTracker.Advance();
     }

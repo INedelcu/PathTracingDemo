@@ -2,6 +2,7 @@
 #define LIGHTS_HLSL
 
 #include "Utils.hlsl"
+#include "RayPayload.hlsl"
 
 #define LIGHT_TYPE_DIRECTIONAL  0
 #define LIGHT_TYPE_POINT        1
@@ -28,11 +29,6 @@ struct Light
     float  _pad0;
 };
 
-struct ShadowRayPayload
-{
-    uint visible;
-};
-
 // Trace a shadow ray and return 1 if the target light is unoccluded, 0 otherwise.
 // RAY_FLAG_SKIP_CLOSEST_HIT_SHADER means the ray never recurses back into a
 // closest hit shader, so any geometry it accepts counts as a solid occluder and
@@ -48,8 +44,9 @@ float TraceShadowRay(float3 origin, float3 direction, float distance)
     shadowRay.TMin      = 0;
     shadowRay.TMax      = distance;
 
-    ShadowRayPayload shadowPayload;
-    shadowPayload.visible = 0;
+    RayPayload shadowPayload;
+    shadowPayload.Init(0);
+    shadowPayload.weight = float3(0, 0, 0);
 
     const uint shadowRayMissShaderIndex = 1;
 
@@ -57,7 +54,7 @@ float TraceShadowRay(float3 origin, float3 direction, float distance)
              RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER | RAY_FLAG_CULL_BACK_FACING_TRIANGLES,
              0xFF, 0, 1, shadowRayMissShaderIndex, shadowRay, shadowPayload);
 
-    return (float)shadowPayload.visible;
+    return shadowPayload.weight.x;
 }
 
 // Sample a single light from a shading point. Returns false when the light
